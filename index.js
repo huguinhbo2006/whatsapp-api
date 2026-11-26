@@ -415,6 +415,144 @@ app.post('/sessions/:sessionId/send-media', async (req, res) => {
 });
 
 /**
+ * 8.5 Listar grupos en los que participa la sesión
+ * GET /sessions/:sessionId/groups
+ */
+app.get('/sessions/:sessionId/groups', async (req, res) => {
+    const { sessionId } = req.params;
+    try {
+        const groups = await sessionManager.getGroups(sessionId);
+        res.json({
+            success: true,
+            sessionId,
+            count: groups.length,
+            groups
+        });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({
+            success: false,
+            sessionId,
+            error: err.message
+        });
+    }
+});
+
+/**
+ * 8.6 Publicar imagen o multimedia en un GRUPO específico (validación estricta de grupo)
+ * POST /sessions/:sessionId/groups/send-media
+ * Body: {
+ *   "groupId": "120363024567890123@g.us",
+ *   "mediaUrl": "https://...",
+ *   "caption": "Texto descriptivo",
+ *   "type": "image" | "document"
+ * }
+ */
+app.post('/sessions/:sessionId/groups/send-media', async (req, res) => {
+    const { sessionId } = req.params;
+    const { groupId, to, numero, mediaUrl, mediaBase64, caption, text, type, fileName, mimetype } = req.body;
+    const targetGroup = (groupId || to || numero || '').trim();
+
+    if (!targetGroup) {
+        return res.status(400).json({
+            success: false,
+            error: 'El parámetro "groupId" es obligatorio.'
+        });
+    }
+
+    if (!targetGroup.endsWith('@g.us')) {
+        return res.status(400).json({
+            success: false,
+            error: `El identificador '${targetGroup}' no corresponde a un grupo de WhatsApp (debe terminar en @g.us).`
+        });
+    }
+
+    if (!mediaUrl && !mediaBase64) {
+        return res.status(400).json({
+            success: false,
+            error: 'Debes proporcionar "mediaUrl" o "mediaBase64".'
+        });
+    }
+
+    try {
+        const isPdf = (fileName && fileName.endsWith('.pdf')) || mimetype === 'application/pdf' || (mediaUrl && mediaUrl.endsWith('.pdf'));
+        const result = await sessionManager.sendMessage(sessionId, targetGroup, caption || text || '', {
+            mediaUrl,
+            mediaBase64,
+            type: type || (isPdf ? 'document' : 'image'),
+            fileName: fileName || (isPdf ? 'documento.pdf' : 'imagen.jpg'),
+            mimetype: mimetype || (isPdf ? 'application/pdf' : 'image/jpeg')
+        });
+
+        res.json({
+            success: true,
+            sessionId,
+            groupId: targetGroup,
+            ...result
+        });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({
+            success: false,
+            sessionId,
+            error: err.message
+        });
+    }
+});
+
+/**
+ * 8.7 Difusión masiva de imagen/multimedia a TODOS o múltiples grupos
+ * POST /sessions/:sessionId/groups/broadcast-media
+ * POST /sessions/:sessionId/groups/broadcast
+ * Body: {
+ *   "groupIds": ["120363...@g.us"], // opcional: si se omite, se envía a todos los grupos donde se tengan permisos
+ *   "mediaUrl": "https://...",
+ *   "caption": "¡Promoción para todos los grupos!",
+ *   "delayMs": 2000,
+ *   "skipReadOnly": true
+ * }
+ */
+const broadcastGroupsHandler = async (req, res) => {
+    const { sessionId } = req.params;
+    const { groupIds, mediaUrl, mediaBase64, caption, text, type, fileName, mimetype, delayMs, skipReadOnly } = req.body;
+
+    if (!mediaUrl && !mediaBase64 && !caption && !text) {
+        return res.status(400).json({
+            success: false,
+            error: 'Debes proporcionar contenido para enviar ("mediaUrl", "mediaBase64", o "caption"/"text").'
+        });
+    }
+
+    try {
+        const isPdf = (fileName && fileName.endsWith('.pdf')) || mimetype === 'application/pdf' || (mediaUrl && mediaUrl.endsWith('.pdf'));
+        const result = await sessionManager.broadcastToGroups(sessionId, {
+            groupIds,
+            mediaUrl,
+            mediaBase64,
+            caption: caption || text,
+            type: type || (isPdf ? 'document' : (mediaUrl || mediaBase64 ? 'image' : undefined)),
+            fileName: fileName || (isPdf ? 'documento.pdf' : 'imagen.jpg'),
+            mimetype: mimetype || (isPdf ? 'application/pdf' : (mediaUrl || mediaBase64 ? 'image/jpeg' : undefined)),
+            delayMs,
+            skipReadOnly: skipReadOnly !== false
+        });
+
+        res.json({
+            success: true,
+            sessionId,
+            ...result
+        });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({
+            success: false,
+            sessionId,
+            error: err.message
+        });
+    }
+};
+
+app.post('/sessions/:sessionId/groups/broadcast-media', broadcastGroupsHandler);
+app.post('/sessions/:sessionId/groups/broadcast', broadcastGroupsHandler);
+
+/**
  * 9. Desvincular y eliminar una sesión
  * POST /sessions/:sessionId/logout o DELETE /sessions/:sessionId
  */
@@ -495,7 +633,7 @@ app.get('/', (req, res) => {
         <h3>Sesiones actuales (${sessions.length}):</h3>
         <ul>
           ${sessions.length === 0 ? '<li>Ninguna sesión activa. Crea una en <code>/sessions/TU_NOMBRE/qr-view</code></li>' : ''}
-          ${sessions.map((s) => `<li><strong>${s.sessionId}</strong> — Estado: <code>${s.status}</code> ${s.phone ? `(+${s.phone})` : ''} · <a href="/sessions/${s.sessionId}/qr-view">Ver QR</a></li>`).join('')}
+          ${sessions.map((s) => `<li><strong>${s.sessionId}</strong> — Estado: <code>${s.status}</code> ${s.phone ? `(+${s.phone})` : ''} · <a href="/sessions/${s.sessionId}/qr-view">Ver QR</a>${s.status === 'CONNECTED' ? ` · <a href="/sessions/${s.sessionId}/groups" target="_blank">Ver Grupos</a>` : ''}</li>`).join('')}
         </ul>
 
         <h3>Cómo conectar un nuevo número:</h3>

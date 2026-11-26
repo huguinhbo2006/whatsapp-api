@@ -396,6 +396,136 @@ class SessionManager {
     }
 
     /**
+     * Obtiene todos los grupos en los que participa la sesión
+     */
+    async getGroups(rawSessionId) {
+        const sessionId = this.sanitizeId(rawSessionId);
+        const session = this.sessions.get(sessionId);
+
+        if (!session || session.status !== 'CONNECTED' || !session.sock) {
+            const err = new Error(`La sesión '${sessionId}' no está conectada a WhatsApp.`);
+            err.statusCode = 422;
+            throw err;
+        }
+
+        console.log(`[${sessionId}] Consultando lista de grupos participantes...`);
+        const groupsObj = await session.sock.groupFetchAllParticipating();
+        const list = Object.values(groupsObj || {}).map((g) => {
+            const botPhone = session.phone;
+            const botJid = session.sock.user?.id || '';
+            const botCleanJid = botJid.split(':')[0].replace(/\D/g, '');
+
+            const isBotAdmin = (g.participants || []).some((p) => {
+                const pClean = (p.id || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+                return (pClean === botPhone || pClean === botCleanJid) && (p.admin === 'admin' || p.admin === 'superadmin');
+            });
+
+            const isReadOnly = !!g.announce && !isBotAdmin;
+
+            return {
+                id: g.id,
+                subject: g.subject || 'Sin nombre',
+                creation: g.creation ? new Date(g.creation * 1000).toISOString() : null,
+                owner: g.owner || null,
+                description: g.desc ? g.desc.toString() : null,
+                participantsCount: g.participants?.length || 0,
+                isAnnounce: !!g.announce,
+                isBotAdmin,
+                canSendMessages: !isReadOnly
+            };
+        });
+
+        // Ordenar alfabéticamente por nombre de grupo
+        list.sort((a, b) => a.subject.localeCompare(b.subject));
+        return list;
+    }
+
+    /**
+     * Envía un mensaje o archivo multimedia a múltiples o todos los grupos de la sesión
+     */
+    async broadcastToGroups(rawSessionId, options = {}) {
+        const sessionId = this.sanitizeId(rawSessionId);
+        const session = this.sessions.get(sessionId);
+
+        if (!session || session.status !== 'CONNECTED' || !session.sock) {
+            const err = new Error(`La sesión '${sessionId}' no está conectada a WhatsApp.`);
+            err.statusCode = 422;
+            throw err;
+        }
+
+        const allGroups = await this.getGroups(sessionId);
+        let targets = [];
+
+        if (Array.isArray(options.groupIds) && options.groupIds.length > 0) {
+            const requestedSet = new Set(options.groupIds.map((id) => id.trim()));
+            targets = allGroups.filter((g) => requestedSet.has(g.id));
+        } else {
+            targets = [...allGroups];
+        }
+
+        if (options.skipReadOnly !== false) {
+            targets = targets.filter((g) => g.canSendMessages);
+        }
+
+        if (targets.length === 0) {
+            return {
+                total: 0,
+                successful: 0,
+                failed: 0,
+                sent: [],
+                errors: [],
+                message: 'No se encontraron grupos válidos o con permisos para publicar.'
+            };
+        }
+
+        const delay = Math.max(500, parseInt(options.delayMs, 10) || 1500);
+        const sent = [];
+        const errors = [];
+
+        console.log(`[${sessionId}] Iniciando difusión a ${targets.length} grupo(s) con pausa de ${delay}ms...`);
+
+        for (let i = 0; i < targets.length; i++) {
+            const group = targets[i];
+            try {
+                const res = await this.sendMessage(sessionId, group.id, options.caption || options.text || '', {
+                    mediaUrl: options.mediaUrl,
+                    mediaBase64: options.mediaBase64,
+                    type: options.type,
+                    fileName: options.fileName,
+                    mimetype: options.mimetype
+                });
+
+                sent.push({
+                    groupId: group.id,
+                    subject: group.subject,
+                    messageId: res.messageId,
+                    status: 'sent'
+                });
+            } catch (err) {
+                console.error(`[${sessionId}] Error al enviar a grupo '${group.subject}' (${group.id}):`, err.message);
+                errors.push({
+                    groupId: group.id,
+                    subject: group.subject,
+                    error: err.message
+                });
+            }
+
+            // Pausa entre envíos para prevenir bloqueos por flood, excepto en el último
+            if (i < targets.length - 1) {
+                await new Promise((resolve) => setTimeout(resolve, delay));
+            }
+        }
+
+        return {
+            total: targets.length,
+            successful: sent.length,
+            failed: errors.length,
+            sent,
+            errors
+        };
+    }
+
+    /**
      * Escanea la carpeta sessions/ y reconecta todas las sesiones almacenadas previamente
      */
     async autoRestoreSessions() {

@@ -107,7 +107,36 @@ http://localhost:3000/sessions/NOMBRE_DE_SESION/qr-view
   }
   ```
 
-### 7. Desvincular / Cerrar Sesión
+### 7. Grupos de WhatsApp
+* **`GET /sessions/:sessionId/groups`**
+  * Retorna todos los grupos en los que participa la cuenta, indicando ID (`@g.us`), nombre, cantidad de participantes, y si el bot tiene permisos para enviar mensajes.
+
+* **`POST /sessions/:sessionId/groups/send-media`**
+  * Publica una imagen o documento **exclusivamente** en un grupo específico (rechaza destinatarios individuales).
+  * **Body (JSON):**
+    ```json
+    {
+      "groupId": "120363024567890123@g.us",
+      "mediaUrl": "https://midominio.com/banner-promocional.jpg",
+      "caption": "¡Aviso importante para el grupo! 🎉",
+      "type": "image"
+    }
+    ```
+
+* **`POST /sessions/:sessionId/groups/broadcast-media`** (o `/broadcast`)
+  * Difunde una imagen o archivo a **todos los grupos** de la cuenta o a una lista seleccionada con intervalo configurable (`delayMs`) para prevenir bloqueos por spam.
+  * **Body (JSON):**
+    ```json
+    {
+      "mediaUrl": "https://midominio.com/menu-semanal.jpg",
+      "caption": "¡Conoce las novedades de esta semana!",
+      "delayMs": 2000,
+      "skipReadOnly": true
+    }
+    ```
+  * *(Opcional)*: Puedes incluir `"groupIds": ["120363...1@g.us", "120363...2@g.us"]` para limitar la difusión a grupos específicos.
+
+### 8. Desvincular / Cerrar Sesión
 * **`POST /sessions/:sessionId/logout`** o **`DELETE /sessions/:sessionId`**
   * Cierra la conexión de WhatsApp de esa cuenta y elimina permanentemente sus credenciales en disco.
 
