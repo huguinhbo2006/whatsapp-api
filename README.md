@@ -111,6 +111,24 @@ http://localhost:3000/sessions/NOMBRE_DE_SESION/qr-view
 * **`GET /sessions/:sessionId/groups`**
   * Retorna todos los grupos en los que participa la cuenta, indicando ID (`@g.us`), nombre, cantidad de participantes, y si el bot tiene permisos para enviar mensajes.
 
+* **`GET /sessions/:sessionId/groups/:groupId/messages`**
+  * Lee los mensajes más recientes recibidos/enviados en un grupo específico en tiempo real.
+  * Soporta parámetro opcional `?limit=50`.
+
+* **`GET /sessions/:sessionId/messages`**
+  * Lee todos los mensajes recientes de la sesión (individuales y grupos).
+  * Soporta parámetro opcional `?limit=50`.
+
+* **`POST /sessions/:sessionId/groups/send-text`**
+  * Envía un mensaje de texto plano directamente a un grupo.
+  * **Body (JSON):**
+    ```json
+    {
+      "groupId": "120363024567890123@g.us",
+      "mensaje": "¡Hola a todos en el grupo! 🚀"
+    }
+    ```
+
 * **`POST /sessions/:sessionId/groups/send-media`**
   * Publica una imagen o documento **exclusivamente** en un grupo específico (rechaza destinatarios individuales).
   * **Body (JSON):**

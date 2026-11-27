@@ -438,6 +438,118 @@ app.get('/sessions/:sessionId/groups', async (req, res) => {
 });
 
 /**
+ * 8.5.1 Leer mensajes recientes de un grupo específico
+ * GET /sessions/:sessionId/groups/:groupId/messages
+ */
+app.get('/sessions/:sessionId/groups/:groupId/messages', (req, res) => {
+    const { sessionId, groupId } = req.params;
+    const limit = req.query.limit || 50;
+    try {
+        const messages = sessionManager.getGroupMessages(sessionId, groupId, limit);
+        res.json({
+            success: true,
+            sessionId,
+            groupId,
+            count: messages.length,
+            messages
+        });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({
+            success: false,
+            sessionId,
+            error: err.message
+        });
+    }
+});
+
+/**
+ * 8.5.2 Leer todos los mensajes recientes de la sesión (individuales y grupos)
+ * GET /sessions/:sessionId/messages
+ */
+app.get('/sessions/:sessionId/messages', (req, res) => {
+    const { sessionId } = req.params;
+    const limit = req.query.limit || 50;
+    try {
+        const messages = sessionManager.getRecentMessages(sessionId, limit);
+        res.json({
+            success: true,
+            sessionId,
+            count: messages.length,
+            messages
+        });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({
+            success: false,
+            sessionId,
+            error: err.message
+        });
+    }
+});
+
+/**
+ * 8.5.3 Publicar texto simple en un grupo específico
+ * POST /sessions/:sessionId/groups/send-text
+ * Body: { "groupId": "120363...@g.us", "mensaje": "Hola grupo" }
+ */
+app.post('/sessions/:sessionId/groups/send-text', async (req, res) => {
+    const { sessionId } = req.params;
+    const { groupId, to, numero, mensaje, text } = req.body;
+    const targetGroup = (groupId || to || numero || '').trim();
+    const messageContent = (mensaje || text || '').trim();
+
+    if (!targetGroup) {
+        return res.status(400).json({
+            success: false,
+            error: 'El parámetro "groupId" es obligatorio.'
+        });
+    }
+
+    if (!targetGroup.endsWith('@g.us')) {
+        return res.status(400).json({
+            success: false,
+            error: `El identificador '${targetGroup}' no corresponde a un grupo de WhatsApp (debe terminar en @g.us).`
+        });
+    }
+
+    if (!messageContent) {
+        return res.status(400).json({
+            success: false,
+            error: 'Debes proporcionar el texto del "mensaje".'
+        });
+    }
+
+    try {
+        const result = await sessionManager.sendMessage(sessionId, targetGroup, messageContent);
+        res.json({
+            success: true,
+            sessionId,
+            groupId: targetGroup,
+            ...result
+        });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({
+            success: false,
+            sessionId,
+            error: err.message
+        });
+    }
+});
+
+/**
+ * 8.5.4 Configurar webhook dinámicamente
+ * POST /sessions/webhook o POST /sessions/:sessionId/webhook
+ */
+app.post(['/sessions/webhook', '/sessions/:sessionId/webhook'], (req, res) => {
+    const { url } = req.body;
+    const current = sessionManager.setWebhookUrl(url);
+    res.json({
+        success: true,
+        webhookUrl: current,
+        message: current ? `Webhook configurado en: ${current}` : 'Webhook desactivado.'
+    });
+});
+
+/**
  * 8.6 Publicar imagen o multimedia en un GRUPO específico (validación estricta de grupo)
  * POST /sessions/:sessionId/groups/send-media
  * Body: {

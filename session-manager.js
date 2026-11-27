@@ -23,6 +23,10 @@ class SessionManager {
         /** @type {Map<string, { id: string, sock: any, status: string, qrRaw: string|null, qrDataUrl: string|null, phone: string|null, name: string|null, connectedAt: Date|null, isClosing: boolean, reconnectAttempts: number }>} */
         this.sessions = new Map();
         this.reconnectTimers = new Map();
+        /** @type {Map<string, Array<any>>} */
+        this.messageBuffers = new Map();
+        this.maxBufferPerSession = 500;
+        this.webhookUrl = process.env.WEBHOOK_URL || null;
     }
 
     /**
@@ -124,6 +128,22 @@ class SessionManager {
 
             // Guardar credenciales al actualizarse
             sock.ev.on('creds.update', saveCreds);
+
+            // Escuchar mensajes entrantes (lectura de grupos y chats)
+            sock.ev.on('messages.upsert', async ({ messages, type }) => {
+                if (!Array.isArray(messages)) return;
+                for (const msg of messages) {
+                    if (!msg.message) continue;
+                    try {
+                        const parsed = this.parseIncomingMessage(sessionId, msg);
+                        if (parsed) {
+                            this.addMessage(sessionId, parsed);
+                        }
+                    } catch (err) {
+                        console.error(`[${sessionId}] Error al procesar mensaje entrante:`, err.message);
+                    }
+                }
+            });
 
             // Manejar eventos de conexión
             sock.ev.on('connection.update', async (update) => {
@@ -379,6 +399,7 @@ class SessionManager {
                 }
             }
             this.sessions.delete(sessionId);
+            this.messageBuffers.delete(sessionId);
         }
 
         // Eliminar carpeta de credenciales de esta sesión
@@ -523,6 +544,139 @@ class SessionManager {
             sent,
             errors
         };
+    }
+
+    /**
+     * Parsea un mensaje entrante de Baileys a un formato simplificado
+     */
+    parseIncomingMessage(sessionId, msg) {
+        if (!msg || !msg.message) return null;
+        const remoteJid = msg.key?.remoteJid || '';
+        const isGroup = remoteJid.endsWith('@g.us');
+        const participant = isGroup ? (msg.key?.participant || '').split('@')[0].split(':')[0] : remoteJid.split('@')[0].split(':')[0];
+        const m = msg.message;
+
+        let text = '';
+        let type = 'other';
+
+        if (m.conversation) {
+            text = m.conversation;
+            type = 'text';
+        } else if (m.extendedTextMessage?.text) {
+            text = m.extendedTextMessage.text;
+            type = 'text';
+        } else if (m.imageMessage) {
+            text = m.imageMessage.caption || '';
+            type = 'image';
+        } else if (m.videoMessage) {
+            text = m.videoMessage.caption || '';
+            type = 'video';
+        } else if (m.documentMessage) {
+            text = m.documentMessage.caption || m.documentMessage.fileName || '';
+            type = 'document';
+        } else if (m.audioMessage) {
+            type = 'audio';
+        } else if (m.stickerMessage) {
+            type = 'sticker';
+        }
+
+        let timestamp = new Date().toISOString();
+        if (msg.messageTimestamp) {
+            const rawTs = typeof msg.messageTimestamp === 'object' && msg.messageTimestamp.low ? msg.messageTimestamp.low : Number(msg.messageTimestamp);
+            if (rawTs) {
+                timestamp = new Date(rawTs * 1000).toISOString();
+            }
+        }
+
+        return {
+            id: msg.key?.id,
+            sessionId,
+            remoteJid,
+            groupId: isGroup ? remoteJid : null,
+            isGroup,
+            participant,
+            pushName: msg.pushName || null,
+            fromMe: !!msg.key?.fromMe,
+            text,
+            type,
+            timestamp
+        };
+    }
+
+    /**
+     * Agrega un mensaje al búfer en memoria de la sesión
+     */
+    addMessage(sessionId, parsed) {
+        if (!this.messageBuffers.has(sessionId)) {
+            this.messageBuffers.set(sessionId, []);
+        }
+        const buffer = this.messageBuffers.get(sessionId);
+        buffer.unshift(parsed);
+        if (buffer.length > this.maxBufferPerSession) {
+            buffer.pop();
+        }
+
+        if (this.webhookUrl) {
+            this.dispatchWebhook(sessionId, parsed).catch((err) => {
+                console.error(`[${sessionId}] Error al enviar webhook:`, err.message);
+            });
+        }
+    }
+
+    /**
+     * Envía evento de mensaje a la URL de webhook
+     */
+    async dispatchWebhook(sessionId, message) {
+        if (!this.webhookUrl) return;
+        try {
+            await fetch(this.webhookUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    event: 'message_received',
+                    sessionId,
+                    message
+                })
+            });
+        } catch (e) {
+            // Ignorar errores transitorios de red
+        }
+    }
+
+    /**
+     * Obtiene los mensajes recientes de un grupo específico
+     */
+    getGroupMessages(rawSessionId, groupId, limit = 50) {
+        const sessionId = this.sanitizeId(rawSessionId);
+        const buffer = this.messageBuffers.get(sessionId) || [];
+        const cleanGroupId = (groupId || '').trim();
+
+        const filtered = buffer.filter((m) => m.isGroup && m.groupId === cleanGroupId);
+        return filtered.slice(0, Math.min(200, Math.max(1, parseInt(limit, 10) || 50)));
+    }
+
+    /**
+     * Obtiene todos los mensajes recientes (tanto individuales como grupales)
+     */
+    getRecentMessages(rawSessionId, limit = 50) {
+        const sessionId = this.sanitizeId(rawSessionId);
+        const buffer = this.messageBuffers.get(sessionId) || [];
+        return buffer.slice(0, Math.min(200, Math.max(1, parseInt(limit, 10) || 50)));
+    }
+
+    /**
+     * Configura o actualiza la URL del webhook en caliente
+     */
+    setWebhookUrl(url) {
+        this.webhookUrl = url ? String(url).trim() : null;
+        return this.webhookUrl;
+    }
+
+    /**
+     * Retorna la URL del webhook actual
+     */
+    getWebhookUrl() {
+        return this.webhookUrl;
     }
 
     /**
